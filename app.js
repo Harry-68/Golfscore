@@ -12,7 +12,7 @@ const newPlayer=i=>({name:i===0?'Harry':'',hcp:'',ph:''});
 function emptyState(){return {courses:[],rounds:[],activeId:null}}
 let state=emptyState(),storageError=false;
 try{const raw=localStorage.getItem(key);if(raw){const v=JSON.parse(raw);if(Array.isArray(v.courses)&&Array.isArray(v.rounds))state=v}}catch(e){storageError=true}
-let screen='home',draftCourse=null,setup=null,currentId=null,holeIndex=0,courseMode='manual',ocrText='',ocrPhoto='',ocrStatus='',ocrBusy=false,ocrToken=0,archiveSearch='',toastTimer;
+let screen='home',draftCourse=null,setup=null,currentId=null,holeIndex=0,courseMode='manual',ocrText='',ocrPhoto='',ocrStatus='',ocrBusy=false,ocrToken=0,ocrCropOpen=false,ocrCropTop=0,ocrCropBottom=100,archiveSearch='',toastTimer;
 const icons={
 home:'<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-8H9v8H4a1 1 0 0 1-1-1z"/>',
 flag:'<path d="M6 21V4m0 1c4-4 8 4 14 0v10c-6 4-10-4-14 0"/><path d="M2 21h8"/>',
@@ -63,10 +63,10 @@ function courseRow(c){return '<div class="list-row"><div class="metric-icon">'+i
 function roundRow(r){const ts=r.players.map((p,i)=>totals(r,i));const best=Math.max(...ts.map(t=>t.net));return '<div class="list-row"><div class="metric-icon">'+icon(r.finished?'trophy':'list')+'</div><div class="details"><h3>'+esc(r.course.name)+'</h3><p class="round-date">'+fmtDate(r.date)+' · '+r.players.length+' '+(r.players.length===1?'Spieler':'Spieler')+' · '+numDone(r)+'/'+r.course.holes.length+' Löcher</p><p>'+esc(r.players.map(p=>p.name).join(', '))+'</p></div><div class="actions"><span class="pill '+(!r.finished?'warn':'')+'">'+(r.finished?best+' Netto':'Offen')+'</span>'+btn(r.finished?'show-round':'continue-round',r.finished?'Ansehen':'Weiter','secondary smallbtn','data-id="'+esc(r.id)+'"')+'</div></div>'}
 function home(){const a=active(),finished=state.rounds.filter(r=>r.finished),all=state.rounds.slice().sort(dateSort);let best=finished.length?Math.max(...finished.flatMap(r=>r.players.map((p,i)=>totals(r,i).net))):'–';return '<section class="hero"><div class="hero-content"><div class="eyebrow">Deine persönliche Scorecard</div><h1>Schönes Spiel, Harry!</h1><p>Halte deine Schläge fest und sieh Brutto und Netto direkt während der Runde.</p><div class="actions">'+btn(a?'continue-active':'new-round',icon(a?'list':'plus')+(a?'Runde fortsetzen':'Neue Runde'),'light')+btn('add-course',icon('flag')+' Platz erfassen','outline-light')+'</div></div><div class="hero-art" aria-hidden="true"><svg viewBox="0 0 100 100"><ellipse cx="48" cy="77" rx="42" ry="14"/><ellipse cx="48" cy="77" rx="28" ry="8"/><path d="M48 77V13l35 13-35 13"/><circle cx="23" cy="78" r="3" fill="currentColor"/></svg></div></section><div class="grid">'+metric('calendar',finished.length,'Runden gespielt')+metric('flag',state.courses.length,'Golfplätze')+metric('trophy',best,'Bestes Netto')+'</div>'+(a?'<div class="section-heading"><h2>Aktuelle Runde</h2><span class="pill warn">In Bearbeitung</span></div>'+roundRow(a):'')+'<div class="section-heading"><h2>Meine Golfplätze</h2>'+btn('courses','Alle Plätze','ghost smallbtn')+'</div>'+(state.courses.length?'<div class="list">'+state.courses.slice(0,3).map(courseRow).join('')+'</div>':empty('Noch kein Golfplatz','Erfasse deinen ersten Platz von Hand oder fotografiere die Scorekarte.',btn('add-course',icon('plus')+' Golfplatz hinzufügen','secondary'),'flag'))+'<div class="section-heading"><h2>Letzte Runden</h2>'+btn('archive','Archiv','ghost smallbtn')+'</div>'+(all.length?'<div class="list">'+all.slice(0,3).map(roundRow).join('')+'</div>':empty('Noch keine Runde','Deine gespielten Runden erscheinen hier.',btn('new-round','Runde starten','secondary'),'list'))}
 function courses(){return page('Golfplätze','Deine gespeicherten Scorekarten',btn('add-course',icon('plus')+' Neuer Platz'))+(state.courses.length?'<div class="list">'+state.courses.map(courseRow).join('')+'</div>':empty('Erfasse deinen ersten Platz','Du kannst Par und Stroke Index von Hand eingeben oder aus einem Foto übernehmen.',btn('add-course',icon('plus')+' Platz erfassen')))}
-function openCourse(c){draftCourse=c?clone(c):{id:id(),name:'',tee:'',holes:blankHoles(18)};courseMode='manual';ocrText='';ocrPhoto='';ocrStatus='';ocrBusy=false;ocrToken++;screenTo('courseEditor')}
+function openCourse(c){draftCourse=c?clone(c):{id:id(),name:'',tee:'',holes:blankHoles(18)};courseMode='manual';ocrText='';ocrPhoto='';ocrStatus='';ocrBusy=false;ocrCropOpen=false;ocrCropTop=0;ocrCropBottom=100;ocrToken++;screenTo('courseEditor')}
 function holeGroup(holes){return '<div><div class="toolbar"><h3>'+(holes[0].number===1?'Löcher 1–'+holes.at(-1).number:'Löcher '+holes[0].number+'–'+holes.at(-1).number)+'</h3><span class="pill">Par <span class="par-part" data-first="'+holes[0].number+'">'+holes.reduce((a,h)=>a+(+h.par||0),0)+'</span></span></div><div class="hole-grid"><span class="th">Loch</span><span class="th">Par</span><span class="th">HCP / SI</span>'+holes.map(h=>'<span class="hole-n">'+h.number+'</span><input inputmode="numeric" type="number" min="3" max="6" data-hole="'+(h.number-1)+'" data-prop="par" aria-label="Loch '+h.number+' Par" placeholder="–" value="'+esc(h.par)+'"><input inputmode="numeric" type="number" min="1" max="18" data-hole="'+(h.number-1)+'" data-prop="si" aria-label="Loch '+h.number+' Stroke Index" placeholder="–" value="'+esc(h.si)+'">').join('')+'</div></div>'}
 function editor(){const c=draftCourse;return page(state.courses.some(x=>x.id===c.id)?'Platz bearbeiten':'Golfplatz erfassen','Speichere Par und Stroke Index für jede Bahn.',btn('courses','Abbrechen','secondary'))+'<div class="card form-stack"><div class="fields"><div class="field"><label for="course-name">Name des Golfplatzes</label><input id="course-name" data-course="name" placeholder="z. B. Golfclub Bern" value="'+esc(c.name)+'"></div><div class="field"><label for="tee">Abschlag / Tee (optional)</label><input id="tee" data-course="tee" placeholder="z. B. Gelb" value="'+esc(c.tee)+'"></div></div><div><label>Anzahl Löcher</label><div class="segment">'+[9,18].map(n=>'<button data-action="hole-count" data-count="'+n+'" class="'+(c.holes.length===n?'on':'')+'">'+n+' Löcher</button>').join('')+'</div></div><div><label>Platzdaten eingeben</label><div class="segment"><button class="'+(courseMode==='manual'?'on':'')+'" data-action="manual">Von Hand</button><button class="'+(courseMode==='photo'?'on':'')+'" data-action="photo">'+icon('camera')+' Foto importieren</button></div></div>'+
-(courseMode==='photo'?'<div><label for="photo-file" class="photo-drop">'+(ocrPhoto?'<img class="photo-preview" src="'+ocrPhoto+'" alt="Dein Scorekartenfoto">':'<span class="metric-icon">'+icon('camera')+'</span><strong>Scorekarte fotografieren oder Foto auswählen</strong>')+'<span class="small">Das Foto wird auf deinem Gerät ausgewertet.</span></label><input id="photo-file" type="file" accept="image/*" style="display:none"><div class="ocr-controls">'+(ocrStatus?'<div class="notice" id="ocr-status">'+esc(ocrStatus)+'</div>':'<div id="ocr-status"></div>')+(ocrPhoto?btn('run-ocr',ocrBusy?'Erkennung läuft …':'Foto auslesen','ghost',ocrBusy?'disabled':''):'')+'<label for="ocr-text">Erkannter Text (bei Bedarf korrigieren)</label><textarea id="ocr-text" placeholder="Hier erscheint der Text aus deinem Foto. Du kannst auch Text einfügen.">'+esc(ocrText)+'</textarea>'+btn('parse-ocr','Par und HCP übernehmen','secondary')+'</div></div>':'')+'</div><div class="card"><div class="toolbar"><h2>Scorekarte</h2><span class="pill">Total Par <span id="par-total">'+totalPar(c)+'</span></span></div><p class="small" style="margin-bottom:14px">Der HCP / Stroke Index (SI) bestimmt die Verteilung der Vorgabeschläge. Jeder Index muss eindeutig sein. Überprüfe die Werte mit der Original-Scorekarte.</p><div class="course-grid">'+holeGroup(c.holes.slice(0,9))+(c.holes.length===18?holeGroup(c.holes.slice(9)):'')+'</div><div id="form-error"></div><div class="actions" style="margin-top:18px">'+btn('save-course',icon('check')+' Golfplatz speichern')+(state.courses.some(x=>x.id===c.id)?btn('delete-course',icon('trash')+' Löschen','danger'):'')+'</div></div>'}
+(courseMode==='photo'?'<div><label for="photo-file" class="photo-drop">'+(ocrPhoto?'<img class="photo-preview" src="'+ocrPhoto+'" alt="Dein Scorekartenfoto">':'<span class="metric-icon">'+icon('camera')+'</span><strong>Scorekarte fotografieren oder Foto auswählen</strong>')+'<span class="small">Das Foto wird auf deinem Gerät ausgewertet. · Fotoimport 1.2</span></label><input id="photo-file" type="file" accept="image/*" style="display:none"><div class="ocr-controls">'+(ocrStatus?'<div class="notice" id="ocr-status">'+esc(ocrStatus)+'</div>':'<div id="ocr-status"></div>')+(ocrPhoto?btn('run-ocr',ocrBusy?'Erkennung läuft …':'Foto auslesen','ghost',ocrBusy?'disabled':'')+(!ocrBusy?btn('toggle-crop',ocrCropOpen?'Ausschnitt ausblenden':'Bildbereich wählen','secondary')+(ocrCropOpen?ocrCropView():''):''):'')+'<label for="ocr-text">Erkannter Text (bei Bedarf korrigieren)</label><textarea id="ocr-text" placeholder="Hier erscheint der Text aus deinem Foto. Du kannst auch Text einfügen.">'+esc(ocrText)+'</textarea>'+btn('parse-ocr','Par und HCP übernehmen','secondary')+'</div></div>':'')+'</div><div class="card"><div class="toolbar"><h2>Scorekarte</h2><span class="pill">Total Par <span id="par-total">'+totalPar(c)+'</span></span></div><p class="small" style="margin-bottom:14px">Der HCP / Stroke Index (SI) bestimmt die Verteilung der Vorgabeschläge. Jeder Index muss eindeutig sein. Überprüfe die Werte mit der Original-Scorekarte.</p><div class="course-grid">'+holeGroup(c.holes.slice(0,9))+(c.holes.length===18?holeGroup(c.holes.slice(9)):'')+'</div><div id="form-error"></div><div class="actions" style="margin-top:18px">'+btn('save-course',icon('check')+' Golfplatz speichern')+(state.courses.some(x=>x.id===c.id)?btn('delete-course',icon('trash')+' Löschen','danger'):'')+'</div></div>'}
 function openSetup(cid){if(!state.courses.length){openCourse(null);toast('Erfasse zuerst einen Golfplatz.');return}setup={courseId:cid||state.courses[0].id,date:today(),count:1,players:[newPlayer(0),newPlayer(1),newPlayer(2),newPlayer(3)]};screenTo('setup')}
 function setupPage(){const c=course(setup.courseId);return page('Neue Runde','Wähle den Platz und erfasse die Spieler.',btn('home','Abbrechen','secondary'))+'<div class="card form-stack"><h2>Runde</h2><div class="fields"><div class="field"><label for="round-course">Golfplatz</label><select id="round-course" data-setup="courseId">'+state.courses.map(x=>'<option value="'+esc(x.id)+'" '+(x.id===setup.courseId?'selected':'')+'>'+esc(x.name)+(x.tee?' · '+esc(x.tee):'')+' · '+x.holes.length+' Löcher</option>').join('')+'</select></div><div class="field"><label for="round-date">Datum</label><input type="date" id="round-date" data-setup="date" value="'+esc(setup.date)+'"></div></div>'+(c?'<div class="notice">'+c.holes.length+' Löcher · Par '+totalPar(c)+(c.tee?' · Abschlag '+esc(c.tee):'')+'</div>':'')+'</div><div class="card"><div class="toolbar"><h2>Spieler</h2><div class="segment">'+[1,2,3,4].map(n=>'<button data-action="player-count" data-count="'+n+'" class="'+(n===setup.count?'on':'')+'">'+n+'</button>').join('')+'</div></div>'+setup.players.slice(0,setup.count).map((p,i)=>'<div class="player-block"><div class="player-heading"><span class="avatar c'+i+'">'+(i+1)+'</span><h3>Spieler '+(i+1)+'</h3></div><div class="player-fields"><div><label>Name</label><input data-player="'+i+'" data-prop="name" placeholder="Name" value="'+esc(p.name)+'" aria-label="Name Spieler '+(i+1)+'"></div><div><label>Handicap</label><input type="number" inputmode="decimal" step="0.1" min="-15" max="54" placeholder="18.4" data-player="'+i+'" data-prop="hcp" value="'+esc(p.hcp)+'" aria-label="Handicap Spieler '+(i+1)+'"></div><div><label>Playing HCP</label><input type="number" inputmode="numeric" step="1" min="-20" max="108" placeholder="20" data-player="'+i+'" data-prop="ph" value="'+esc(p.ph)+'" aria-label="Playing Handicap Spieler '+(i+1)+'"></div></div></div>').join('')+'<p class="input-note">Playing Handicap ist die Vorgabe für die gesamte erfasste Runde (9 oder 18 Löcher). Plus-Handicap bitte als negative Zahl eingeben, z. B. −2.</p><div id="form-error"></div><div class="actions" style="margin-top:20px">'+btn('start-round',icon('flag')+' Runde starten')+'</div></div>'}
 function openRound(r){if(!r)return;currentId=r.id;holeIndex=Number.isInteger(r.lastHole)?Math.min(r.lastHole,r.course.holes.length-1):Math.max(0,r.course.holes.findIndex((_,i)=>!doneHole(r,i)));if(!r.finished){state.activeId=r.id;save()}screenTo(r.finished?'result':'play')}
@@ -101,7 +101,7 @@ function finish(){const r=round();if(!r)return;if(numDone(r)!==r.course.holes.le
 function download(name,text,type){const blob=new Blob([text],{type}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function csv(){const r=round();if(!r)return;const quote=x=>'"'+String(x??'').replace(/"/g,'""')+'"';let rows=[['Loch','Par','SI',...r.players.flatMap(p=>[p.name+' Schläge',p.name+' Brutto',p.name+' Netto'])],...r.course.holes.map((h,i)=>[h.number,h.par,h.si,...r.players.flatMap((_,p)=>{const q=points(r,p,i);return [r.scores[p][i],q.gross,q.net]})]),['Total',totalPar(r.course),'',...r.players.flatMap((_,p)=>{const t=totals(r,p);return [strokeText(t),t.gross,t.net]})]];download('Golf_'+r.date+'.csv','\ufeff'+rows.map(row=>row.map(quote).join(';')).join('\r\n'),'text/csv;charset=utf-8')}
 function refreshPar(){const x=$('#par-total');if(x)x.textContent=totalPar(draftCourse);document.querySelectorAll('.par-part').forEach(x=>{const i=+x.dataset.first-1;x.textContent=draftCourse.holes.slice(i,i+9).reduce((s,h)=>s+(+h.par||0),0)})}
-async function loadImage(file){if(!file||!(file.type.startsWith('image/')||(!file.type&&/\.(?:jpe?g|png|webp|heic|heif)$/i.test(file.name))))return toast('Bitte wähle ein Foto aus.');if(ocrPhoto)URL.revokeObjectURL(ocrPhoto);ocrToken++;ocrBusy=false;ocrText='';ocrPhoto=URL.createObjectURL(file);ocrStatus='Foto bereit. Die Erkennung kann einige Sekunden dauern.';render();await runOcr()}
+async function loadImage(file){if(!file||!(file.type.startsWith('image/')||(!file.type&&/\.(?:jpe?g|png|webp|heic|heif)$/i.test(file.name))))return toast('Bitte wähle ein Foto aus.');if(ocrPhoto)URL.revokeObjectURL(ocrPhoto);ocrToken++;ocrBusy=false;ocrText='';ocrCropOpen=false;ocrCropTop=0;ocrCropBottom=100;ocrPhoto=URL.createObjectURL(file);ocrStatus='Foto bereit. Die Erkennung kann einige Sekunden dauern.';render();await runOcr()}
 // Read horizontal scorecards by their geometry, not the OCR engine's reading order.
 // The local threshold removes shaded cells and retains small printed digits.
 function ocrWords(tsv){
@@ -157,91 +157,164 @@ function ocrRowImage(im,label,slope,centers,threshold){
  }
  return {pixels,width,height};
 }
-function ocrCellValues(result,words,label,slope,xs,valid){
- const parts=ocrWords(result.tsv), values=xs.map((x,i)=>{
+function ocrCellEvidence(result,words,label,slope,xs,valid){
+ const parts=ocrWords(result.tsv);
+ return xs.map((x,i)=>{
   const rowY=label.cy+slope*(x-label.cx);
   const orig=words.filter(w=>Math.abs(w.cx-x)<label.h*.8&&Math.abs(w.cy-rowY)<label.h*.65&&w.conf>=75&&/^\d{1,2}$/.test(w.text)&&valid(+w.text));
   const cell=parts.filter(w=>Math.floor(w.cx/155)===i&&w.w<130&&/^\d{1,2}$/.test(w.text)&&valid(+w.text));
-  if(cell.length===1)return +cell[0].text;
-  return orig.length===1?+orig[0].text:null;
+  return {cell:cell.length===1?+cell[0].text:null,orig:orig.length===1?+orig[0].text:null,confidence:orig.length===1?orig[0].conf:0};
  });
- return values;
 }
 function ocrValidSI(v,n){return v.length===n&&v.every(x=>x>=1&&x<=18)&&new Set(v).size===n}
 function ocrValidPar(v,n){return v.length===n&&v.every(x=>x>=3&&x<=6)}
+async function ocrReadRow(im,words,label,slope,xs,recognize,type){
+ const n=xs.length,valid=type==='si'?x=>x>=1&&x<=18:x=>x>=3&&x<=6;
+ const passes=[],vote=xs.map(()=>new Map());
+ const add=(i,value,weight)=>{if(value!==null)vote[i].set(value,(vote[i].get(value)||0)+weight)};
+ const choose=i=>{
+  const sorted=[...vote[i]].sort((a,b)=>b[1]-a[1]);return sorted.length&&sorted[0][1]>=2&&(!sorted[1]||sorted[0][1]>sorted[1][1])?sorted[0][0]:null;
+ };
+ for(const delta of type==='si'?[28,20,34]:[20,28,34]){
+  const result=await recognize(ocrRowImage(im,label,slope,xs,delta));
+  const e=ocrCellEvidence(result,words,label,slope,xs,valid);
+  e.forEach((v,i)=>{add(i,v.cell,1);if(!passes.length)add(i,v.orig,v.confidence>=85?2.5:1.5)});
+  passes.push(e);
+ }
+ let v=xs.map((_,i)=>choose(i));
+ let bad=v.map((x,i)=>(x===null||(type==='si'&&v.indexOf(x)!==v.lastIndexOf(x)))?i:-1).filter(i=>i>=0);
+ // A small number of disputed cells can be read separately, not inferred.
+ if(bad.length<=6)for(const i of bad){
+  for(const delta of [20,28]){
+   const r=await recognize(ocrRowImage(im,label,slope,[xs[i]],delta));
+   const t=(r.text||'').trim();
+   if(/^\d{1,2}$/.test(t)&&valid(+t))add(i,+t,1.5);
+  }
+ }
+ v=xs.map((_,i)=>choose(i));
+ const validator=type==='si'?ocrValidSI:ocrValidPar;
+ if(validator(v,n))return v;
+ // Retain the earlier complete reading only when it agrees with all decisive votes.
+ for(const e of passes){const candidate=e.map(x=>x.cell??x.orig);if(validator(candidate,n)&&candidate.every((x,i)=>v[i]===null||v[i]===x))return candidate}
+ return null;
+}
 async function ocrGeometry(words,rgba,w,h,n,recognize){
  const si=ocrLabel(words,'si'),par=ocrLabel(words,'par');
  if(!si||!par||Math.abs(si.cy-par.cy)<si.h*.8)return {};
  const im=ocrContrast(rgba,w,h,si.h), ss=ocrSlope(words,si),ps=ocrSlope(words,par);
- let sis=null,pars=null;
- // Only proceed when the Index row geometrically contains exactly one cell per hole.
+ let sis=null,pars=null,lastGeometry=null;
  for(const threshold of [24,32,18,38]){
   const xs=ocrRowGroups(im,si,ss,threshold);
   if(xs.length!==n)continue;
-  // Read all digits with a larger font and white space between the cells.
-  if(!sis)for(const delta of [28,20,34]){
-   const result=await recognize(ocrRowImage(im,si,ss,xs,delta));
-   const v=ocrCellValues(result,words,si,ss,xs,x=>x>=1&&x<=18);
-   if(ocrValidSI(v,n)){sis=v;break}
-  }
+  if(lastGeometry&&xs.every((x,i)=>Math.abs(x-lastGeometry[i])<=1.5))continue;
+  lastGeometry=xs;
+  if(!sis)sis=await ocrReadRow(im,words,si,ss,xs,recognize,'si');
   if(!pars){
    const parGroups=ocrRowGroups(im,par,ps,threshold);
    const px=xs.map(x=>{const near=parGroups.filter(y=>Math.abs(y-x)<par.h*.8);return near.length===1?near[0]:x});
-   for(const delta of [20,28,34]){
-    const result=await recognize(ocrRowImage(im,par,ps,px,delta));
-    const v=ocrCellValues(result,words,par,ps,px,x=>x>=3&&x<=6);
-    if(ocrValidPar(v,n)){pars=v;break}
-   }
+   pars=await ocrReadRow(im,words,par,ps,px,recognize,'par');
   }
   if(sis&&pars)break;
  }
  return {sis,pars};
 }
 function ocrCanvas(image){const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const ctx=c.getContext('2d');ctx.putImageData(new ImageData(image.pixels,image.width,image.height),0,0);return c}
+// Mobile-friendly contrast correction: each pixel is compared to its local paper background.
+// Processing never sends the photo to a server.
+function ocrEnhance(rgba,w,h){
+ const im=ocrContrast(rgba,w,h,Math.max(8,w/95));
+ const pixels=new Uint8ClampedArray(w*h*4);
+ for(let i=0;i<im.diff.length;i++){const v=255-Math.max(0,Math.min(255,(im.diff[i]-6)*7));const j=i*4;pixels[j]=pixels[j+1]=pixels[j+2]=v;pixels[j+3]=255}
+ return {pixels,width:w,height:h};
+}
+function ocrCropView(){
+ if(!ocrPhoto)return '';
+ return '<div class="ocr-crop-preview"><img src="'+ocrPhoto+'" alt="Scorekarte, gewählter Ausschnitt"><span class="ocr-crop-dim" id="crop-dim-top" style="top:0;height:'+ocrCropTop+'%"></span><span class="ocr-crop-dim" id="crop-dim-bottom" style="bottom:0;height:'+(100-ocrCropBottom)+'%"></span></div><div class="ocr-crop-sliders"><label for="crop-top">Obere Kante</label><input type="range" id="crop-top" min="0" max="85" step="1" value="'+ocrCropTop+'"><label for="crop-bottom">Untere Kante</label><input type="range" id="crop-bottom" min="15" max="100" step="1" value="'+ocrCropBottom+'"></div><p class="small">Lass die ganze Breite sichtbar. Der helle Bereich soll die Zeilen Par und Index sowie deren Beschriftungen enthalten.</p>'+btn('run-crop','Ausschnitt auslesen','primary')+btn('reset-crop','Ganzes Foto verwenden','secondary');
+}
+function ocrCropChange(t){
+ if(t.id==='crop-top')ocrCropTop=Math.min(+t.value,ocrCropBottom-15);
+ else ocrCropBottom=Math.max(+t.value,ocrCropTop+15);
+ t.value=t.id==='crop-top'?ocrCropTop:ocrCropBottom;
+ const top=$('#crop-dim-top'),bottom=$('#crop-dim-bottom');
+ if(top)top.style.height=ocrCropTop+'%';if(bottom)bottom.style.height=(100-ocrCropBottom)+'%';
+}
+// Convert to an ordinary PNG before handing the pixels to the OCR worker.
+async function ocrPng(canvas){
+ const blob=await ocrTimeout(new Promise((resolve,reject)=>{
+  try{canvas.toBlob(b=>b?resolve(b):reject(Error('Das Bild konnte nicht aufbereitet werden.')), 'image/png')}catch(e){reject(e)}
+ }),15000,'Bildaufbereitung dauert zu lange.');
+ return blob;
+}
+function releaseOcrCanvas(c){if(c){c.width=1;c.height=1}}
 function ocrTimeout(p,ms,message){let timer;return Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(message)),ms)})]).finally(()=>clearTimeout(timer))}
 async function runOcr(){
  if(!ocrPhoto||ocrBusy)return;
- const token=++ocrToken;ocrBusy=true;ocrStatus='Texterkennung wird gestartet …';render();let worker,stage='OCR-Dateien laden',expired=false;
+ const token=++ocrToken;ocrBusy=true;ocrCropOpen=false;ocrStatus='Fotoimport 1.2: wird vorbereitet …';render();let worker,canvas,stage='OCR-Dateien laden',expired=false;
  const progress=message=>{if(token!==ocrToken)return;ocrStatus=message;const el=$('#ocr-status');if(el)el.textContent=message};
+ const check=()=>{if(token!==ocrToken)throw Error('Erkennung abgebrochen.')};
  try{
-  if(!window.Tesseract)await ocrTimeout(new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='ocr/tesseract.min.js';s.onload=resolve;s.onerror=()=>reject(Error('ocr/tesseract.min.js konnte nicht geladen werden.'));document.head.append(s)}),15000,'OCR-Programm konnte nicht geladen werden.');
+  if(!window.Tesseract)await ocrTimeout(new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='ocr/tesseract.min.js';s.onload=resolve;s.onerror=()=>reject(Error('ocr/tesseract.min.js konnte nicht geladen werden.'));document.head.append(s)}),20000,'OCR-Programm konnte nicht geladen werden.');
   const base=new URL('ocr/',document.baseURI).href;
-  worker=await ocrTimeout(Tesseract.createWorker('eng',1,{workerPath:base+'worker.min.js',corePath:base+'tesseract-core-lstm.js',langPath:base,workerBlobURL:false,gzip:true,errorHandler:err=>console.warn('OCR',err),logger:m=>{if(token===ocrToken&&stage==='OCR-Dateien laden')progress('Texterkennung wird vorbereitet … '+Math.round((m.progress||0)*100)+' %')}}).then(w=>{if(expired||token!==ocrToken){w.terminate().catch(()=>{});throw Error('Erkennung abgebrochen.')}return w}),45000,'OCR konnte nicht gestartet werden. Bitte Internetverbindung und OCR-Dateien prüfen.');
-  if(token!==ocrToken)return;
-  stage='Foto öffnen';progress('Foto wird vorbereitet …');
-  const img=await ocrTimeout(new Promise((resolve,reject)=>{const i=new Image();i.onload=()=>resolve(i);i.onerror=()=>reject(Error('Dieses Bildformat kann nicht geöffnet werden. Bitte JPEG oder PNG wählen.'));i.src=ocrPhoto}),15000,'Das Foto konnte nicht geöffnet werden.');
-  const scale=Math.min(1,2400/Math.max(img.width,img.height)),canvas=document.createElement('canvas');
-  canvas.width=Math.round(img.width*scale);canvas.height=Math.round(img.height*scale);const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
-  stage='Scorekarte lesen';progress('Scorekarte wird gelesen …');
-  const n=draftCourse.holes.length;
-  await worker.setParameters({tessedit_pageseg_mode:'6',preserve_interword_spaces:'1'});
-  const normal=await ocrTimeout(worker.recognize(canvas,{}, {text:true,tsv:true}),45000,'Die Texterkennung dauert zu lange.');
-  if(token!==ocrToken)return;
-  ocrText=normal.data.text||'';
-  let {pars,sis}=parseOcr(ocrText,n);
-  if(!pars||!sis){
-   progress('Par- und Index-Zeilen werden gesucht …');
-   await worker.setParameters({tessedit_pageseg_mode:'11'});
-   const sparse=await ocrTimeout(worker.recognize(canvas,{}, {text:true,tsv:true}),45000,'Die Scorekartenerkennung dauert zu lange.');
-   if(token!==ocrToken)return;
-   const words=ocrWords(sparse.data.tsv);
-   const fallback=ocrWords(normal.data.tsv);
-   for(const type of ['par','si'])if(!ocrLabel(words,type)&&ocrLabel(fallback,type))words.push(ocrLabel(fallback,type));
-   await worker.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:'0123456789 '});
-   progress('Einzelne Felder für Par und Index werden gelesen …');
-   const geo=await ocrGeometry(words,ctx.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height,n,async image=>{
-    if(token!==ocrToken)throw Error('Erkennung abgebrochen.');
-    const result=await ocrTimeout(worker.recognize(ocrCanvas(image),{}, {text:true,tsv:true}),30000,'Die Felder konnten nicht gelesen werden.');
-    return result.data;
-   });
-   if(token!==ocrToken)return;
-   pars=geo.pars||pars;sis=geo.sis||sis;
-   ocrText=[pars?'PAR '+pars.join(' '):'',sis?'HCP '+sis.join(' '):''].filter(Boolean).join('\n')||ocrText;
+  worker=await ocrTimeout(Tesseract.createWorker('eng',1,{workerPath:base+'worker.min.js',corePath:base+'tesseract-core-lstm.js',langPath:base,workerBlobURL:false,gzip:true,errorHandler:err=>console.warn('OCR',err),logger:m=>{if(token===ocrToken&&stage==='OCR-Dateien laden')progress('Fotoimport 1.2: wird vorbereitet … '+Math.round((m.progress||0)*100)+' %')}}).then(w=>{if(expired||token!==ocrToken){w.terminate().catch(()=>{});throw Error('Erkennung abgebrochen.')}return w}),60000,'OCR konnte nicht gestartet werden. Bitte Internetverbindung und OCR-Dateien prüfen.');
+  check();
+  stage='Foto öffnen';progress('Foto wird aufbereitet …');
+  const img=await ocrTimeout(new Promise((resolve,reject)=>{const i=new Image();i.onload=()=>resolve(i);i.onerror=()=>reject(Error('Dieses Bildformat kann nicht geöffnet werden. Bitte JPEG oder PNG wählen.'));i.src=ocrPhoto}),20000,'Das Foto konnte nicht geöffnet werden.');
+  check();
+  const iw=img.naturalWidth||img.width,ih=img.naturalHeight||img.height,top=Math.round(ih*ocrCropTop/100),bottom=Math.round(ih*ocrCropBottom/100),ch=Math.max(1,bottom-top);
+  if(!iw||ih<1)throw Error('Das Foto ist leer.');
+  const scale=Math.min(Math.max(1,1513/iw),2500/Math.max(iw,ch),Math.sqrt(3500000/(iw*ch)),2.5);
+  canvas=document.createElement('canvas');canvas.width=Math.max(1,Math.round(iw*scale));canvas.height=Math.max(1,Math.round(ch*scale));
+  const ctx=canvas.getContext('2d',{willReadFrequently:true});
+  if(!ctx)throw Error('Bildspeicher nicht verfügbar. Bitte einen kleineren Ausschnitt wählen.');
+  ctx.imageSmoothingEnabled=true;ctx.imageSmoothingQuality='high';ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,top,iw,ch,0,0,canvas.width,canvas.height);
+  const w=canvas.width,h=canvas.height,rgba=ctx.getImageData(0,0,w,h).data,n=draftCourse.holes.length;
+  const raw=await ocrPng(canvas);releaseOcrCanvas(canvas);canvas=null;
+  stage='Scorekarte lesen';progress('Kontrast wird verbessert …');
+  const enhancedCanvas=ocrCanvas(ocrEnhance(rgba,w,h));
+  let enhanced;
+  try{enhanced=await ocrPng(enhancedCanvas)}finally{releaseOcrCanvas(enhancedCanvas)}
+  check();
+  async function read(blob,mode,digits=false){
+   check();await worker.setParameters({tessedit_pageseg_mode:String(mode),preserve_interword_spaces:'1',tessedit_char_whitelist:digits?'0123456789 ':''});
+   return (await ocrTimeout(worker.recognize(blob,{}, {text:true,tsv:true}),60000,'Die Texterkennung dauert zu lange. Bitte einen kleineren Ausschnitt wählen.')).data;
   }
-  if(token!==ocrToken)return;
+  async function geometry(data,other){
+   const words=ocrWords(data.tsv);
+   if(other){const more=ocrWords(other.tsv);for(const type of ['par','si'])if(!ocrLabel(words,type)&&ocrLabel(more,type))words.push(ocrLabel(more,type))}
+   if(!ocrLabel(words,'si')||!ocrLabel(words,'par'))return {};
+   progress('Einzelne Par- und Index-Felder werden gelesen …');
+   return ocrGeometry(words,rgba,w,h,n,async im=>{
+    const c=ocrCanvas(im);let blob;
+    try{blob=await ocrPng(c)}finally{releaseOcrCanvas(c)}
+    return read(blob,7,true);
+   });
+  }
+  let pars=null,sis=null,sourceText='';
+  const merge=v=>{if(!pars&&v.pars)pars=v.pars;if(!sis&&v.sis)sis=v.sis};
+  progress('Par und Index werden gesucht …');
+  const sharp=await read(enhanced,11);
+  sourceText=sharp.text||'';
+  merge(await geometry(sharp));
+  // Try the unprocessed photo if contrast enhancement did not find both rows.
+  if(!pars||!sis){
+   progress('Scorekarte wird nochmals gelesen …');
+   const plain=await read(raw,11);
+   merge(await geometry(plain,sharp));
+   if(!sourceText)sourceText=plain.text||'';
+  }
+  // Keep support for horizontal labels, 9-hole cards and vertical scorecards.
+  if(!pars||!sis){
+   progress('Tabellenzeilen werden geprüft …');
+   const plain=await read(enhanced,6);
+   merge(parseOcr(plain.text||'',n));sourceText=plain.text||sourceText;
+   if(!pars||!sis){const original=await read(raw,6);merge(parseOcr(original.text||'',n));if(!sourceText)sourceText=original.text||''}
+  }
+  check();
+  ocrText=[pars?'PAR '+pars.join(' '):'',sis?'HCP '+sis.join(' '):''].filter(Boolean).join('\n')||sourceText;
   ocrBusy=false;applyOcr(false);
- }catch(e){expired=true;console.warn('Fotoimport:',stage,e);if(token===ocrToken){ocrStatus='Fotoimport: '+(e.message||String(e)||'Unbekannter Fehler')+' Du kannst die Daten auch von Hand eingeben.';ocrBusy=false;render()}}
- finally{if(worker)await worker.terminate().catch(()=>{})}
+  if(!pars||!sis){ocrCropOpen=true;ocrStatus=(pars||sis?'Nur ein Teil der Scorekarte wurde erkannt.':'Par und Index wurden nicht eindeutig erkannt.')+' Wähle unten den Ausschnitt mit den Par- und Index-Zeilen und lies ihn nochmals aus.';render()}
+ }catch(e){expired=true;console.warn('Fotoimport:',stage,e);if(token===ocrToken){ocrStatus='Fotoimport: '+(e.message||String(e)||'Unbekannter Fehler')+' Wähle bei Bedarf einen kleineren Ausschnitt.';ocrBusy=false;ocrCropOpen=true;render()}}
+ finally{releaseOcrCanvas(canvas);if(worker)await worker.terminate().catch(()=>{})}
 }
 function parseOcr(text,n){
  const lines=text.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
@@ -262,7 +335,7 @@ function parseOcr(text,n){
 function applyOcr(manual=true){if(manual)ocrText=$('#ocr-text')?.value??ocrText;let n=draftCourse.holes.length;let {pars,sis}=parseOcr(ocrText,n);if(!pars&&!sis){const alt=parseOcr(ocrText,n===18?9:18);if(alt.pars&&alt.sis){ocrStatus='Erkennung passt zu '+(n===18?9:18)+' Löchern. Bitte wähle die richtige Lochanzahl und klicke erneut auf Übernehmen.';render();return}ocrStatus='Keine eindeutigen Par- oder HCP-Zeilen erkannt. Korrigiere den Text (z. B. „PAR 4 3 5 …“ und „HCP 1 7 3 …“) oder trage die Werte unten von Hand ein.';render();return}draftCourse.holes=draftCourse.holes.map((h,i)=>({...h,par:pars?pars[i]:h.par,si:sis?sis[i]:h.si}));ocrStatus=(pars&&sis?'Par und HCP erkannt.':pars?'Par erkannt. HCP bitte ergänzen.':'HCP erkannt. Par bitte ergänzen.')+' Bitte alle Werte unten mit der Scorekarte vergleichen und korrigieren.';render();toast('Erkannte Werte übernommen. Bitte kontrollieren.')}
 function validImportedRound(r){return r&&typeof r.id==='string'&&typeof r.date==='string'&&r.course&&Array.isArray(r.course.holes)&&typeof r.course.name==='string'&&typeof r.course.tee==='string'&&!validateCourse(r.course)&&Array.isArray(r.players)&&r.players.length>=1&&r.players.length<=4&&r.players.every(p=>typeof p.name==='string'&&Number.isFinite(p.hcp)&&Number.isInteger(p.ph))&&Array.isArray(r.scores)&&r.scores.length===r.players.length&&r.scores.every(row=>Array.isArray(row)&&row.length===r.course.holes.length&&row.every(s=>s===null||s==='X'||Number.isInteger(s)&&s>=1&&s<=99))}
 async function importBackup(file){try{const v=JSON.parse(await file.text());if(!v||!Array.isArray(v.courses)||!Array.isArray(v.rounds)||v.courses.some(c=>!c||typeof c.id!=='string'||typeof c.name!=='string'||typeof c.tee!=='string'||!Array.isArray(c.holes)||validateCourse(c))||v.rounds.some(r=>!validImportedRound(r)))throw Error('invalid');let c=0,r=0;for(const x of v.courses)if(!state.courses.some(y=>y.id===x.id)){state.courses.push(x);c++}for(const x of v.rounds)if(!state.rounds.some(y=>y.id===x.id)){state.rounds.push(x);r++}save();render();toast(c+' Plätze und '+r+' Runden importiert')}catch(e){toast('Ungültige Sicherungsdatei. Es wurden keine Daten importiert.')}}
-document.addEventListener('input',e=>{const t=e.target,d=t.dataset;if(d.course&&draftCourse)draftCourse[d.course]=t.value;if(d.hole!==undefined&&draftCourse){draftCourse.holes[+d.hole][d.prop]=t.value;refreshPar()}if(d.player!==undefined&&setup)setup.players[+d.player][d.prop]=t.value;if(d.setup&&setup)setup[d.setup]=t.value;if(t.id==='ocr-text')ocrText=t.value;if(t.id==='archive-search'){archiveSearch=t.value;const q=archiveSearch.toLowerCase().trim(),rs=state.rounds.slice().sort(dateSort).filter(r=>!q||(r.course.name+' '+r.players.map(p=>p.name).join(' ')+' '+fmtDate(r.date)).toLowerCase().includes(q));$('#round-list').innerHTML=rs.length?'<div class="list">'+rs.map(roundRow).join('')+'</div>':empty('Keine Runden gefunden','Passe die Suche an.',btn('clear-search','Suche löschen','secondary'),'list')}});
+document.addEventListener('input',e=>{const t=e.target,d=t.dataset;if(d.course&&draftCourse)draftCourse[d.course]=t.value;if(d.hole!==undefined&&draftCourse){draftCourse.holes[+d.hole][d.prop]=t.value;refreshPar()}if(d.player!==undefined&&setup)setup.players[+d.player][d.prop]=t.value;if(d.setup&&setup)setup[d.setup]=t.value;if(t.id==='ocr-text')ocrText=t.value;if(t.id==='crop-top'||t.id==='crop-bottom')ocrCropChange(t);if(t.id==='archive-search'){archiveSearch=t.value;const q=archiveSearch.toLowerCase().trim(),rs=state.rounds.slice().sort(dateSort).filter(r=>!q||(r.course.name+' '+r.players.map(p=>p.name).join(' ')+' '+fmtDate(r.date)).toLowerCase().includes(q));$('#round-list').innerHTML=rs.length?'<div class="list">'+rs.map(roundRow).join('')+'</div>':empty('Keine Runden gefunden','Passe die Suche an.',btn('clear-search','Suche löschen','secondary'),'list')}});
 document.addEventListener('change',e=>{const t=e.target;if(t.id==='photo-file'&&t.files[0])loadImage(t.files[0]);if(t.id==='backup-file'&&t.files[0])importBackup(t.files[0]);if(t.id==='round-course'&&setup){setup.courseId=t.value;render()}});
 document.addEventListener('click',e=>{const b=e.target.closest('[data-action]');if(!b||b.disabled)return;let a=b.dataset.action,d=b.dataset;switch(a){
 case'home':case'courses':case'archive':case'backup':screenTo(a);break;
@@ -297,7 +370,9 @@ case'export-csv':csv();break;
 case'export-backup':download('Harrys_Golf_Sicherung_'+today()+'.json',JSON.stringify({...state,version:1},null,2),'application/json');toast('Sicherungsdatei erstellt');break;
 case'choose-backup':$('#backup-file').click();break;
 case'clear-search':archiveSearch='';render();break;
-case'run-ocr':runOcr();break;
+case'toggle-crop':if(!ocrBusy){ocrCropOpen=!ocrCropOpen;render()}break;
+case'reset-crop':if(!ocrBusy){ocrCropTop=0;ocrCropBottom=100;runOcr()}break;
+case'run-crop':case'run-ocr':runOcr();break;
 case'parse-ocr':applyOcr();break;
 }});
 render();

@@ -101,24 +101,156 @@ function finish(){const r=round();if(!r)return;if(numDone(r)!==r.course.holes.le
 function download(name,text,type){const blob=new Blob([text],{type}),url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)}
 function csv(){const r=round();if(!r)return;const quote=x=>'"'+String(x??'').replace(/"/g,'""')+'"';let rows=[['Loch','Par','SI',...r.players.flatMap(p=>[p.name+' Schläge',p.name+' Brutto',p.name+' Netto'])],...r.course.holes.map((h,i)=>[h.number,h.par,h.si,...r.players.flatMap((_,p)=>{const q=points(r,p,i);return [r.scores[p][i],q.gross,q.net]})]),['Total',totalPar(r.course),'',...r.players.flatMap((_,p)=>{const t=totals(r,p);return [strokeText(t),t.gross,t.net]})]];download('Golf_'+r.date+'.csv','\ufeff'+rows.map(row=>row.map(quote).join(';')).join('\r\n'),'text/csv;charset=utf-8')}
 function refreshPar(){const x=$('#par-total');if(x)x.textContent=totalPar(draftCourse);document.querySelectorAll('.par-part').forEach(x=>{const i=+x.dataset.first-1;x.textContent=draftCourse.holes.slice(i,i+9).reduce((s,h)=>s+(+h.par||0),0)})}
-async function loadImage(file){if(!file||!file.type.startsWith('image/'))return toast('Bitte wähle ein Foto aus.');if(ocrPhoto)URL.revokeObjectURL(ocrPhoto);ocrToken++;ocrBusy=false;ocrText='';ocrPhoto=URL.createObjectURL(file);ocrStatus='Foto bereit. Die Erkennung kann einige Sekunden dauern.';render();await runOcr()}
-async function runOcr(){if(!ocrPhoto||ocrBusy)return;let token=++ocrToken;ocrBusy=true;ocrStatus='Texterkennung wird gestartet …';render();let worker;try{
- if(!window.Tesseract){await new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='ocr/tesseract.min.js';s.onload=resolve;s.onerror=reject;document.head.append(s)})}
- const base=new URL('ocr/',document.baseURI).href;
- worker=await Tesseract.createWorker('eng',1,{workerPath:base+'worker.min.js',corePath:base+'tesseract-core-lstm.js',langPath:base,workerBlobURL:false,gzip:true,logger:m=>{if(token!==ocrToken)return;const status=$('#ocr-status');if(status&&m.status==='recognizing text')status.textContent='Foto wird gelesen … '+Math.round(m.progress*100)+' %'}});
- await worker.setParameters({tessedit_pageseg_mode:'6',preserve_interword_spaces:'1'});
- const image=await new Promise((resolve,reject)=>{const img=new Image();img.onload=()=>resolve(img);img.onerror=reject;img.src=ocrPhoto});
- const scale=Math.min(1,2400/Math.max(image.width,image.height));const canvas=document.createElement('canvas');canvas.width=Math.round(image.width*scale);canvas.height=Math.round(image.height*scale);const ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(image,0,0,canvas.width,canvas.height);
- const result=await worker.recognize(canvas);if(token!==ocrToken)return;ocrText=result.data.text||'';ocrBusy=false;applyOcr(false);
- }catch(e){if(token===ocrToken){ocrStatus='Das Foto konnte nicht automatisch gelesen werden. Versuche ein schärferes Foto oder erfasse die Daten von Hand.';ocrBusy=false;render()}}finally{if(worker)await worker.terminate().catch(()=>{})}}
+async function loadImage(file){if(!file||!(file.type.startsWith('image/')||(!file.type&&/\.(?:jpe?g|png|webp|heic|heif)$/i.test(file.name))))return toast('Bitte wähle ein Foto aus.');if(ocrPhoto)URL.revokeObjectURL(ocrPhoto);ocrToken++;ocrBusy=false;ocrText='';ocrPhoto=URL.createObjectURL(file);ocrStatus='Foto bereit. Die Erkennung kann einige Sekunden dauern.';render();await runOcr()}
+// Read horizontal scorecards by their geometry, not the OCR engine's reading order.
+// The local threshold removes shaded cells and retains small printed digits.
+function ocrWords(tsv){
+ return (tsv||'').split(/\r?\n/).map(line=>line.split('\t')).filter(v=>v[0]==='5'&&v.length>=12&&v[11].trim()).map(v=>({x:+v[6],y:+v[7],w:+v[8],h:+v[9],conf:+v[10],text:v.slice(11).join('\t').trim()})).map(v=>({...v,cx:v.x+v.w/2,cy:v.y+v.h/2}));
+}
+function ocrLabel(words,type){
+ const re=type==='si'?/^(?:index|hcp|hdi|handicap|si|s\.i\.?|vorgabe)$/i:/^(?:par|por)$/i;
+ return words.filter(w=>re.test(w.text.replace(/[:.]$/,''))&&w.h>=6).sort((a,b)=>a.x-b.x)[0];
+}
+function ocrSlope(words,label){
+ const h=label.h;
+ const pool=words.filter(w=>w.cx>label.cx+2*h&&w.h>=.55*h&&w.h<=1.8*h&&w.w<=3.2*h&&/\d/.test(w.text)&&Math.abs(w.cy-label.cy)<=Math.max(3*h,.10*(w.cx-label.cx)));
+ const candidates=[0,...pool.map(w=>(w.cy-label.cy)/(w.cx-label.cx)).filter(s=>Math.abs(s)<=.10)];
+ let best=0,score=-1;
+ for(const s of candidates){const count=pool.reduce((a,w)=>a+Math.max(0,1-Math.abs(w.cy-label.cy-s*(w.cx-label.cx))/(h*.55)),0);if(count>score){score=count;best=s}}
+ return best;
+}
+function ocrContrast(rgba,w,h,scale){
+ const gray=new Uint8Array(w*h), integral=new Uint32Array((w+1)*(h+1)), stride=w+1;
+ for(let y=0;y<h;y++){let sum=0;for(let x=0;x<w;x++){const p=(y*w+x)*4,v=(rgba[p]*77+rgba[p+1]*150+rgba[p+2]*29)>>8;gray[y*w+x]=v;sum+=v;integral[(y+1)*stride+x+1]=integral[y*stride+x+1]+sum}}
+ const diff=new Int16Array(w*h),r=Math.max(5,Math.round(scale*.8));
+ for(let y=0;y<h;y++){const y0=Math.max(0,y-r),y1=Math.min(h,y+r+1);for(let x=0;x<w;x++){const x0=Math.max(0,x-r),x1=Math.min(w,x+r+1);const sum=integral[y1*stride+x1]-integral[y0*stride+x1]-integral[y1*stride+x0]+integral[y0*stride+x0];diff[y*w+x]=Math.round(sum/((y1-y0)*(x1-x0)))-gray[y*w+x]}}
+ return {diff,w,h};
+}
+function ocrRowGroups(im,label,slope,threshold){
+ const groups=[];let start=-1,last=-1,ink=0;
+ const h=label.h,half=Math.round(h*.65),spacing=Math.max(3,Math.round(h*.55));
+ for(let x=Math.max(0,Math.round(label.x+label.w+h*.6));x<im.w-Math.ceil(h*.65);x++){
+  const y=Math.round(label.cy+slope*(x-label.cx));let count=0;
+  for(let yy=y-half;yy<=y+half;yy++)if(yy>=0&&yy<im.h&&im.diff[yy*im.w+x]>=threshold)count++;
+  if(count>=Math.max(2,Math.round(h*.17))){
+   if(start>=0&&x-last>spacing){if(ink>=Math.max(2,h*.17)&&last-start+1<h*3)groups.push((start+last)/2);start=-1;ink=0}
+   if(start<0)start=x;last=x;ink++;
+  }
+ }
+ if(start>=0&&ink>=Math.max(2,h*.17)&&last-start+1<h*3)groups.push((start+last)/2);
+ return groups;
+}
+function ocrRowImage(im,label,slope,centers,threshold){
+ const cell=155, height=90, width=centers.length*cell;
+ const pixels=new Uint8ClampedArray(width*height*4).fill(255);
+ const h=label.h,halfW=h*1.15,halfH=h*.8,scale=3*15/h;
+ for(let i=0;i<centers.length;i++){
+  const x=centers[i],y=label.cy+slope*(x-label.cx),cx=i*cell+cell/2;
+  for(let dy=-Math.round(halfH*scale);dy<=Math.round(halfH*scale);dy++){
+   for(let dx=-Math.round(halfW*scale);dx<=Math.round(halfW*scale);dx++){
+    const sx=Math.round(x+dx/scale),sy=Math.round(y+dy/scale+slope*dx/scale);
+    const ox=Math.round(cx+dx),oy=Math.round(height/2+dy);
+    if(sx<0||sx>=im.w||sy<0||sy>=im.h||ox<0||ox>=width||oy<0||oy>=height)continue;
+    if(im.diff[sy*im.w+sx]>=threshold){const p=(oy*width+ox)*4;pixels[p]=pixels[p+1]=pixels[p+2]=0}
+   }
+  }
+ }
+ return {pixels,width,height};
+}
+function ocrCellValues(result,words,label,slope,xs,valid){
+ const parts=ocrWords(result.tsv), values=xs.map((x,i)=>{
+  const rowY=label.cy+slope*(x-label.cx);
+  const orig=words.filter(w=>Math.abs(w.cx-x)<label.h*.8&&Math.abs(w.cy-rowY)<label.h*.65&&w.conf>=75&&/^\d{1,2}$/.test(w.text)&&valid(+w.text));
+  const cell=parts.filter(w=>Math.floor(w.cx/155)===i&&w.w<130&&/^\d{1,2}$/.test(w.text)&&valid(+w.text));
+  if(cell.length===1)return +cell[0].text;
+  return orig.length===1?+orig[0].text:null;
+ });
+ return values;
+}
+function ocrValidSI(v,n){return v.length===n&&v.every(x=>x>=1&&x<=18)&&new Set(v).size===n}
+function ocrValidPar(v,n){return v.length===n&&v.every(x=>x>=3&&x<=6)}
+async function ocrGeometry(words,rgba,w,h,n,recognize){
+ const si=ocrLabel(words,'si'),par=ocrLabel(words,'par');
+ if(!si||!par||Math.abs(si.cy-par.cy)<si.h*.8)return {};
+ const im=ocrContrast(rgba,w,h,si.h), ss=ocrSlope(words,si),ps=ocrSlope(words,par);
+ let sis=null,pars=null;
+ // Only proceed when the Index row geometrically contains exactly one cell per hole.
+ for(const threshold of [24,32,18,38]){
+  const xs=ocrRowGroups(im,si,ss,threshold);
+  if(xs.length!==n)continue;
+  // Read all digits with a larger font and white space between the cells.
+  if(!sis)for(const delta of [28,20,34]){
+   const result=await recognize(ocrRowImage(im,si,ss,xs,delta));
+   const v=ocrCellValues(result,words,si,ss,xs,x=>x>=1&&x<=18);
+   if(ocrValidSI(v,n)){sis=v;break}
+  }
+  if(!pars){
+   const parGroups=ocrRowGroups(im,par,ps,threshold);
+   const px=xs.map(x=>{const near=parGroups.filter(y=>Math.abs(y-x)<par.h*.8);return near.length===1?near[0]:x});
+   for(const delta of [20,28,34]){
+    const result=await recognize(ocrRowImage(im,par,ps,px,delta));
+    const v=ocrCellValues(result,words,par,ps,px,x=>x>=3&&x<=6);
+    if(ocrValidPar(v,n)){pars=v;break}
+   }
+  }
+  if(sis&&pars)break;
+ }
+ return {sis,pars};
+}
+function ocrCanvas(image){const c=document.createElement('canvas');c.width=image.width;c.height=image.height;const ctx=c.getContext('2d');ctx.putImageData(new ImageData(image.pixels,image.width,image.height),0,0);return c}
+function ocrTimeout(p,ms,message){let timer;return Promise.race([p,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(message)),ms)})]).finally(()=>clearTimeout(timer))}
+async function runOcr(){
+ if(!ocrPhoto||ocrBusy)return;
+ const token=++ocrToken;ocrBusy=true;ocrStatus='Texterkennung wird gestartet …';render();let worker,stage='OCR-Dateien laden',expired=false;
+ const progress=message=>{if(token!==ocrToken)return;ocrStatus=message;const el=$('#ocr-status');if(el)el.textContent=message};
+ try{
+  if(!window.Tesseract)await ocrTimeout(new Promise((resolve,reject)=>{const s=document.createElement('script');s.src='ocr/tesseract.min.js';s.onload=resolve;s.onerror=()=>reject(Error('ocr/tesseract.min.js konnte nicht geladen werden.'));document.head.append(s)}),15000,'OCR-Programm konnte nicht geladen werden.');
+  const base=new URL('ocr/',document.baseURI).href;
+  worker=await ocrTimeout(Tesseract.createWorker('eng',1,{workerPath:base+'worker.min.js',corePath:base+'tesseract-core-lstm.js',langPath:base,workerBlobURL:false,gzip:true,errorHandler:err=>console.warn('OCR',err),logger:m=>{if(token===ocrToken&&stage==='OCR-Dateien laden')progress('Texterkennung wird vorbereitet … '+Math.round((m.progress||0)*100)+' %')}}).then(w=>{if(expired||token!==ocrToken){w.terminate().catch(()=>{});throw Error('Erkennung abgebrochen.')}return w}),45000,'OCR konnte nicht gestartet werden. Bitte Internetverbindung und OCR-Dateien prüfen.');
+  if(token!==ocrToken)return;
+  stage='Foto öffnen';progress('Foto wird vorbereitet …');
+  const img=await ocrTimeout(new Promise((resolve,reject)=>{const i=new Image();i.onload=()=>resolve(i);i.onerror=()=>reject(Error('Dieses Bildformat kann nicht geöffnet werden. Bitte JPEG oder PNG wählen.'));i.src=ocrPhoto}),15000,'Das Foto konnte nicht geöffnet werden.');
+  const scale=Math.min(1,2400/Math.max(img.width,img.height)),canvas=document.createElement('canvas');
+  canvas.width=Math.round(img.width*scale);canvas.height=Math.round(img.height*scale);const ctx=canvas.getContext('2d',{willReadFrequently:true});ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
+  stage='Scorekarte lesen';progress('Scorekarte wird gelesen …');
+  const n=draftCourse.holes.length;
+  await worker.setParameters({tessedit_pageseg_mode:'6',preserve_interword_spaces:'1'});
+  const normal=await ocrTimeout(worker.recognize(canvas,{}, {text:true,tsv:true}),45000,'Die Texterkennung dauert zu lange.');
+  if(token!==ocrToken)return;
+  ocrText=normal.data.text||'';
+  let {pars,sis}=parseOcr(ocrText,n);
+  if(!pars||!sis){
+   progress('Par- und Index-Zeilen werden gesucht …');
+   await worker.setParameters({tessedit_pageseg_mode:'11'});
+   const sparse=await ocrTimeout(worker.recognize(canvas,{}, {text:true,tsv:true}),45000,'Die Scorekartenerkennung dauert zu lange.');
+   if(token!==ocrToken)return;
+   const words=ocrWords(sparse.data.tsv);
+   const fallback=ocrWords(normal.data.tsv);
+   for(const type of ['par','si'])if(!ocrLabel(words,type)&&ocrLabel(fallback,type))words.push(ocrLabel(fallback,type));
+   await worker.setParameters({tessedit_pageseg_mode:'7',tessedit_char_whitelist:'0123456789 '});
+   progress('Einzelne Felder für Par und Index werden gelesen …');
+   const geo=await ocrGeometry(words,ctx.getImageData(0,0,canvas.width,canvas.height).data,canvas.width,canvas.height,n,async image=>{
+    if(token!==ocrToken)throw Error('Erkennung abgebrochen.');
+    const result=await ocrTimeout(worker.recognize(ocrCanvas(image),{}, {text:true,tsv:true}),30000,'Die Felder konnten nicht gelesen werden.');
+    return result.data;
+   });
+   if(token!==ocrToken)return;
+   pars=geo.pars||pars;sis=geo.sis||sis;
+   ocrText=[pars?'PAR '+pars.join(' '):'',sis?'HCP '+sis.join(' '):''].filter(Boolean).join('\n')||ocrText;
+  }
+  if(token!==ocrToken)return;
+  ocrBusy=false;applyOcr(false);
+ }catch(e){expired=true;console.warn('Fotoimport:',stage,e);if(token===ocrToken){ocrStatus='Fotoimport: '+(e.message||String(e)||'Unbekannter Fehler')+' Du kannst die Daten auch von Hand eingeben.';ocrBusy=false;render()}}
+ finally{if(worker)await worker.terminate().catch(()=>{})}
+}
 function parseOcr(text,n){
  const lines=text.split(/\r?\n/).map(l=>l.trim()).filter(Boolean);
  const numbers=s=>(s.match(/\b\d{1,3}\b/g)||[]).map(Number);
  const parRows=[],siRows=[];
- for(const l of lines){
+ for(let i=0;i<lines.length;i++){const l=lines[i];
   const a=l.match(/(?:^|\s)(?:par)\b[:\s|]*(.*)/i),b=l.match(/(?:^|\s)(?:hcp|hdi|handicap|s\.?\s*i\.?|stroke\s*index|index|vorgabe)\b[:\s|]*(.*)/i);
-  if(a){const v=numbers(a[1]).filter(x=>x>=3&&x<=6);if(v.length)parRows.push(v)}
-  if(b){const v=numbers(b[1]).filter(x=>x>=1&&x<=18);if(v.length)siRows.push(v)}
+  if(a){const v=numbers(a[1]).filter(x=>x>=3&&x<=6);if(v.length)parRows.push(v);if(n===18&&v.length===9&&/^[\d\s|]+$/.test(lines[i+1]||'')){const more=numbers(lines[i+1]).filter(x=>x>=3&&x<=6);if(more.length===9)parRows.push(v.concat(more))}}
+  if(b){const v=numbers(b[1]).filter(x=>x>=1&&x<=18);if(v.length)siRows.push(v);if(n===18&&v.length===9&&/^[\d\s|]+$/.test(lines[i+1]||'')){const more=numbers(lines[i+1]).filter(x=>x>=1&&x<=18);if(more.length===9)siRows.push(v.concat(more))}}
  }
  function gather(rows,valid){for(const r of rows)if(r.length===n&&valid(r))return r;for(let i=0;i<rows.length;i++){let a=[];for(let j=i;j<rows.length&&a.length<n;j++){a=a.concat(rows[j]);if(a.length===n&&valid(a))return a}}return null}
  let pars=gather(parRows,r=>r.every(v=>v>=3&&v<=6)),sis=gather(siRows,r=>new Set(r).size===n);
